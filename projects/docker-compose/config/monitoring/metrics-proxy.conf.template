@@ -1,0 +1,28 @@
+# Render into a protected host-local configuration before deploying.
+# Never commit the rendered values, certificate private keys or host paths.
+server {
+    listen ${MONITORING_BIND_IP}:9100 ssl;
+    server_name _;
+    ssl_certificate /etc/monitoring/tls/server.crt;
+    ssl_certificate_key /etc/monitoring/tls/server.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    location = /metrics {
+        allow ${MONITORING_PROMETHEUS_SOURCE};
+        deny all;
+        proxy_pass http://127.0.0.1:19100/metrics;
+    }
+    location / { return 404; }
+}
+server {
+    listen ${MONITORING_BIND_IP}:9101 ssl;
+    server_name _;
+    ssl_certificate /etc/monitoring/tls/server.crt;
+    ssl_certificate_key /etc/monitoring/tls/server.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    location = /metrics {
+        allow ${MONITORING_PROMETHEUS_SOURCE};
+        deny all;
+        proxy_pass http://127.0.0.1:19101/metrics;
+    }
+    location / { return 404; }
+}
