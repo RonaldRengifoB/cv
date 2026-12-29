@@ -10,13 +10,15 @@ x-log-config: &bounded-logs
 
 services:
   grafana:
-    image: grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
+    image: grafana/grafana-oss:latest
     restart: unless-stopped
     user: "472:472"
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
     environment:
+      TZ: "${TZ:-America/Bogota}"
+      GF_DATE_FORMATS_DEFAULT_TIMEZONE: "${TZ:-America/Bogota}"
       GF_SERVER_PROTOCOL: https
       GF_SERVER_ROOT_URL: "${GRAFANA_ROOT_URL:?Set the internal public URL}"
       GF_SERVER_CERT_FILE: /etc/monitoring/tls/server.crt
@@ -66,9 +68,11 @@ services:
     logging: *bounded-logs
 
   prometheus:
-    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    image: prom/prometheus:latest
     restart: unless-stopped
     user: "65534:65534"
+    environment:
+      TZ: "${TZ:-America/Bogota}"
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
@@ -97,6 +101,8 @@ services:
   node_exporter:
     profiles: [agents]
     image: quay.io/prometheus/node-exporter:latest
+    environment:
+      TZ: "${TZ:-America/Bogota}"
     restart: unless-stopped
     command: [--path.rootfs=/host]
     pid: host
@@ -108,6 +114,8 @@ services:
   cadvisor:
     profiles: [agents]
     image: gcr.io/cadvisor/cadvisor:latest
+    environment:
+      TZ: "${TZ:-America/Bogota}"
     restart: unless-stopped
     volumes:
       - "/:/rootfs:ro"
@@ -120,6 +128,8 @@ services:
   snmp_exporter:
     profiles: [snmp]
     image: prom/snmp-exporter:latest
+    environment:
+      TZ: "${TZ:-America/Bogota}"
     restart: unless-stopped
     volumes:
       - "${SNMP_CONFIG_FILE:-./snmp-config.local.yml}:/etc/snmp_exporter/snmp.yml:ro"
@@ -133,7 +143,7 @@ services:
     image: louislam/uptime-kuma:2
     restart: unless-stopped
     environment:
-      TZ: "${TZ:-UTC}"
+      TZ: "${TZ:-America/Bogota}"
     volumes:
       - uptime-kuma:/app/data
     networks: [monitoring]
@@ -143,6 +153,8 @@ services:
   unifipoller:
     profiles: [unifi]
     image: ghcr.io/unpoller/unpoller:latest
+    environment:
+      TZ: "${TZ:-America/Bogota}"
     restart: unless-stopped
     volumes:
       - "${UNPOLLER_CONFIG_FILE:-./unpoller.local.conf}:/etc/unpoller/up.conf:ro"
