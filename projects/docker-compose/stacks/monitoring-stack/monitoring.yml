@@ -304,6 +304,128 @@ services:
     restart: unless-stopped
     logging: *monitoring-logging
 
+  loki:
+    image: grafana/loki:latest
+    container_name: ${LOKI_SERVICE_NAME:-loki}
+    restart: unless-stopped
+    logging: *monitoring-logging
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    environment:
+    - TZ=${TZ:-America/Bogota}
+    command:
+    - '-config.file=/etc/loki/config.yml'
+    volumes:
+    - type: bind
+      source: ${LOKI_CONFIG_FILE:?Set the reviewed Loki configuration}
+      target: /etc/loki/config.yml
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${LOKI_DATA_DIR:?Set the dedicated mounted Loki data directory}
+      target: /loki
+      bind:
+        create_host_path: false
+    tmpfs:
+    - /tmp
+    networks:
+    - logging
+
+  loki_gateway:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    container_name: ${LOKI_GATEWAY_SERVICE_NAME:-loki-gateway}
+    restart: unless-stopped
+    logging: *monitoring-logging
+    user: "101:101"
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    environment:
+    - TZ=${TZ:-America/Bogota}
+    ports:
+    - "${LOKI_GATEWAY_BIND_IP:?Set the infrastructure bind address}:8443:8443"
+    volumes:
+    - type: bind
+      source: ${LOKI_GATEWAY_CONFIG_FILE:?Set the reviewed gateway configuration}
+      target: /etc/nginx/conf.d/default.conf
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${LOKI_GATEWAY_TLS_DIR:?Set the gateway TLS directory}
+      target: /etc/logging/tls
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${LOKI_GATEWAY_AUTH_DIR:?Set the protected gateway authentication directory}
+      target: /etc/logging/auth
+      read_only: true
+      bind:
+        create_host_path: false
+    tmpfs:
+    - /tmp
+    networks:
+      monitoring:
+        aliases:
+        - loki-gateway
+      logging: {}
+    depends_on:
+    - loki
+
+  alloy_syslog:
+    # Central receiver; appliance listeners are not published until their
+    # source ACLs and protocols are reviewed. Host agents remain separate.
+    image: grafana/alloy:latest
+    container_name: ${ALLOY_SYSLOG_SERVICE_NAME:-alloy-syslog}
+    restart: unless-stopped
+    logging: *monitoring-logging
+    user: "101:101"
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    environment:
+    - TZ=${TZ:-America/Bogota}
+    command:
+    - run
+    - --disable-reporting
+    - --server.http.listen-addr=127.0.0.1:12345
+    - --storage.path=/alloy-data
+    - /etc/alloy/config.alloy
+    volumes:
+    - type: bind
+      source: ${ALLOY_SYSLOG_CONFIG_FILE:?Set the reviewed syslog configuration}
+      target: /etc/alloy/config.alloy
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${LOKI_GATEWAY_TLS_DIR:?Set the central TLS directory}
+      target: /etc/logging/tls
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${ALLOY_SYSLOG_DATA_DIR:?Set the dedicated mounted Alloy receiver data directory}
+      target: /alloy-data
+      bind:
+        create_host_path: false
+    tmpfs:
+    - /tmp
+    networks:
+    - logging
+    depends_on:
+    - loki
+
 networks:
   monitoring:
     name: monitoring
@@ -312,6 +434,15 @@ networks:
       config:
         - subnet: $MONITORING_SUBNET
           gateway: $MONITORING_GW
+
+  logging:
+    name: ${LOKI_NETWORK_NAME:-monitoring-logging}
+    internal: true
+    ipam:
+      driver: default
+      config:
+        - subnet: ${LOKI_NETWORK_SUBNET:?Set the dedicated private logging subnet}
+          gateway: ${LOKI_NETWORK_GATEWAY:?Set the logging network gateway}
 
 configs:
   snmp-exporter:
