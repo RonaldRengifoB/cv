@@ -1,267 +1,165 @@
-version: "3.7"
+# Central monitoring services. Deployment values and credentials are supplied
+# by Dockhand/Infisical; real addresses, host paths and secrets never enter Git.
+# Optional collectors are enabled only after their individual prerequisites
+# (credentials, network policy, storage and health checks) are verified.
+x-log-config: &bounded-logs
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   grafana:
-    image: grafana/grafana-oss:latest
-    container_name: $GRAFANA_SERVICE_NAME
+    image: grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
     restart: unless-stopped
+    user: "472:472"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    environment:
+      GF_SERVER_PROTOCOL: https
+      GF_SERVER_ROOT_URL: "${GRAFANA_ROOT_URL:?Set the internal public URL}"
+      GF_SERVER_CERT_FILE: /etc/monitoring/tls/server.crt
+      GF_SERVER_CERT_KEY: /etc/monitoring/tls/server.key
+      GF_DATABASE_TYPE: postgres
+      GF_DATABASE_HOST: "${GRAFANA_DB_HOST:?Set the dedicated database host and port}"
+      GF_DATABASE_NAME: "${GRAFANA_DB_NAME:?Set the dedicated database name}"
+      GF_DATABASE_USER: "${GRAFANA_DB_USER:?Set the dedicated database role}"
+      GF_DATABASE_PASSWORD__FILE: /run/secrets/grafana_db_password
+      GF_DATABASE_SSL_MODE: verify-full
+      GF_DATABASE_CA_CERT_PATH: /etc/monitoring/db-ca.crt
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_SECRET_KEY__FILE: /run/secrets/grafana_secret_key
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    secrets:
+      - source: grafana_db_password
+        target: grafana_db_password
+        uid: "472"
+        gid: "472"
+        mode: 0400
+      - source: grafana_admin_password
+        target: grafana_admin_password
+        uid: "472"
+        gid: "472"
+        mode: 0400
+      - source: grafana_secret_key
+        target: grafana_secret_key
+        uid: "472"
+        gid: "472"
+        mode: 0400
+    ports:
+      - "${MONITORING_BIND_IP:?Set the infrastructure bind address}:3000:3000"
+    volumes:
+      - "${GRAFANA_DATA_DIR:?Set a local persistent directory}:/var/lib/grafana"
+      - "${GRAFANA_TLS_DIR:?Set the local certificate directory}:/etc/monitoring/tls:ro"
+      - "${MONITORING_DB_CA_FILE:?Set the local database CA certificate}:/etc/monitoring/db-ca.crt:ro"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS --max-time 5 http://127.0.0.1:3000/api/health >/dev/null 2>&1 || wget -q -T 5 -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "--cacert", "/etc/monitoring/tls/ca.crt", "https://localhost:3000/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 60s
-    user: $PUID #uid for axl  
-    environment:
-    - GF_SERVER_DOMAIN=$GRAFANA_ADDR_NAME.$DOMAIN
-    - GF_INSTALL_PLUGINS=grafana-clock-panel,yesoreyeram-infinity-datasource 
-    ports:
-    - 3000:3000
-#Container access controlled by traefik file 
-#    labels:
-#    - traefik.enable=true 
-#    - traefik.http.routers.$GRAFANA_SERVICE_NAME.rule=Host(`$GRAFANA_ADDR_NAME.$DOMAIN`)
-#    - traefik.http.routers.$GRAFANA_SERVICE_NAME.entrypoints=web
-#    - traefik.http.routers.$GRAFANA_SERVICE_NAME-https.rule=Host(`$GRAFANA_ADDR_NAME.$DOMAIN`)
-#    - traefik.http.routers.$GRAFANA_SERVICE_NAME-https.entrypoints=webs
-#    - traefik.http.routers.$GRAFANA_SERVICE_NAME-https.tls=true
-#    - traefik.http.routers.$GRAFANA_SERVICE_NAME-https.service=$GRAFANA_SERVICE_NAME
-#    - traefik.http.routers.$GRAFANA_SERVICE_NAME-https.tls.certresolver=$CERTRESOLVER
-#    - traefik.http.services.$GRAFANA_SERVICE_NAME.loadbalancer.server.port=3000
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      - type: volume
-        source: grafana
-        target: /var/lib/grafana
-        volume:
-          nocopy: true  
-    networks:
-    - monitoring  
+    networks: [monitoring]
+    logging: *bounded-logs
 
   prometheus:
-    image: prom/prometheus:latest
-    container_name: $PROMETHEUS_SERVICE_NAME
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     restart: unless-stopped
+    user: "65534:65534"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    ports:
+      - "${MONITORING_BIND_IP:?Set the infrastructure bind address}:9090:9090"
+    volumes:
+      - "${PROMETHEUS_DATA_DIR:?Set a local non-NFS TSDB directory}:/prometheus"
+      - "${PROMETHEUS_CONFIG_DIR:?Set the protected configuration directory}:/etc/prometheus/config:ro"
+      - "${PROMETHEUS_TLS_DIR:?Set the local certificate directory}:/etc/monitoring/tls:ro"
+    command:
+      - --config.file=/etc/prometheus/config/prometheus.yml
+      - --web.config.file=/etc/prometheus/config/web.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-10GB}
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS --max-time 5 http://127.0.0.1:9090/-/ready >/dev/null 2>&1 || wget -q -T 5 -O /dev/null http://127.0.0.1:9090/-/ready || exit 1"]
+      test: ["CMD", "/bin/promtool", "check", "ready", "--http.config.file=/etc/prometheus/config/client.yml", "--url=https://localhost:9090"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 60s
-    ports:
-    - 9090:9090
-#Container access controlled by traefik file 
-#    labels:
-#    - traefik.enable=true 
-#    - traefik.http.routers.$PROMETHEUS_SERVICE_NAME.rule=Host(`$PROMETHEUS_ADDR_NAME.$DOMAIN`)
-#    - traefik.http.routers.$PROMETHEUS_SERVICE_NAME.entrypoints=web
-#    - traefik.http.routers.$PROMETHEUS_SERVICE_NAME-https.rule=Host(`$PROMETHEUS_ADDR_NAME.$DOMAIN`)
-#    - traefik.http.routers.$PROMETHEUS_SERVICE_NAME-https.entrypoints=webs
-#    - traefik.http.routers.$PROMETHEUS_SERVICE_NAME-https.tls=true
-#    - traefik.http.routers.$PROMETHEUS_SERVICE_NAME-https.service=$PROMETHEUS_SERVICE_NAME
-#    - traefik.http.routers.$PROMETHEUS_SERVICE_NAME-https.tls.certresolver=$CERTRESOLVER
-#    - traefik.http.services.$PROMETHEUS_SERVICE_NAME.loadbalancer.server.port=9090
-    configs:
-      - source: prometheus
-        target: /etc/prometheus/prometheus-config.yml    
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      - type: volume
-        source: prometheus
-        target: /prometheus
-        volume:
-          nocopy: true  
-    command:
-    - '--config.file=/etc/prometheus/prometheus-config.yml'
-    - '--storage.tsdb.path=/prometheus'
-    - '--storage.tsdb.retention.time=30d' #data retention to 30 days
-    - '--web.enable-lifecycle'
-    networks:
-    - monitoring
-    user: '1000' #uid for axl  
+    networks: [monitoring]
+    logging: *bounded-logs
 
+  # The central VM's local collectors are not the reusable gen-monitoring stack.
   node_exporter:
+    profiles: [agents]
     image: quay.io/prometheus/node-exporter:latest
-    container_name: $NODE_EXPORTER_SERVICE_NAME
     restart: unless-stopped
-    ports:
-      - 9100:9100
-    command:
-    - '--path.rootfs=/host'
+    command: [--path.rootfs=/host]
     pid: host
     volumes:
-    - /etc/localtime:/etc/localtime:ro
-    - /etc/timezone:/etc/timezone:ro
-    - '/:/host:ro,rslave'
-    networks:
-    - monitoring  
-
-  snmp_exporter:
-    image: prom/snmp-exporter
-    container_name: $SNMP_EXPORTER_SERVICE_NAME
-    restart: unless-stopped
-    configs:
-      - source: snmp-exporter
-        target: /etc/snmp_exporter/snmp_exporter-config.yml
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-    command:
-    - '--config.file=/etc/snmp_exporter/snmp_exporter-config.yml'
-    networks:
-    - monitoring
-    ports:
-    - 9116:9116
+      - "/:/host:ro,rslave"
+    networks: [monitoring]
+    logging: *bounded-logs
 
   cadvisor:
+    profiles: [agents]
     image: gcr.io/cadvisor/cadvisor:latest
-    container_name: $CADVISOR_SERVICE_NAME
     restart: unless-stopped
-    ports:
-    - 9101:8080
     volumes:
-    - /etc/localtime:/etc/localtime:ro
-    - /etc/timezone:/etc/timezone:ro
-    - /:/rootfs:ro
-    - /var/run:/var/run:rw
-    - /sys:/sys:ro
-    - /var/lib/docker/:/var/lib/docker:ro
-    networks:
-    - monitoring
+      - "/:/rootfs:ro"
+      - "/var/run:/var/run:ro"
+      - "/sys:/sys:ro"
+      - "/var/lib/docker:/var/lib/docker:ro"
+    networks: [monitoring]
+    logging: *bounded-logs
 
-#Disabled - this container is running in sonne
-#  influxdb:
-#    container_name: $INFLUXDB_SERVICE_NAME
-#    image: influxdb:2.1-alpine
-#    ports:
-#    - 8086:8086
-#    labels:
-#    - traefik.enable=true 
-#    - traefik.http.routers.$INFLUXDB_SERVICE_NAME.rule=Host(`$INFLUXDB_ADDR_NAME.$DOMAIN`)
-#    - traefik.http.routers.$INFLUXDB_SERVICE_NAME.entrypoints=web
-#    - traefik.http.routers.$INFLUXDB_SERVICE_NAME-https.rule=Host(`$INFLUXDB_ADDR_NAME.$DOMAIN`)
-#    - traefik.http.routers.$INFLUXDB_SERVICE_NAME-https.entrypoints=webs
-#    - traefik.http.routers.$INFLUXDB_SERVICE_NAME-https.tls=true
-#    - traefik.http.routers.$INFLUXDB_SERVICE_NAME-https.service=$INFLUXDB_SERVICE_NAME
-#    - traefik.http.routers.$INFLUXDB_SERVICE_NAME-https.tls.certresolver=$CERTRESOLVER
-#    - traefik.http.services.$INFLUXDB_SERVICE_NAME.loadbalancer.server.port=8086
-#    user: '1000' #uid for axl 
-#    volumes:
-#      - /etc/localtime:/etc/localtime:ro
-#      - /etc/timezone:/etc/timezone:ro
-#      - type: volume
-#        source: influxdb-data
-#        target: /var/lib/influxdb2
-#        volume:
-#          nocopy: true
-#      - type: volume
-#        source: influxdb-config
-#        target: /etc/influxdb2
-#        volume:
-#          nocopy: true    
-#    networks:
-#    - monitoring
-#    restart: unless-stopped
-  
+  snmp_exporter:
+    profiles: [snmp]
+    image: prom/snmp-exporter:latest
+    restart: unless-stopped
+    volumes:
+      - "${SNMP_CONFIG_FILE:-./snmp-config.local.yml}:/etc/snmp_exporter/snmp.yml:ro"
+    command: [--config.file=/etc/snmp_exporter/snmp.yml]
+    networks: [monitoring]
+    logging: *bounded-logs
+
+  # Enable only after the dedicated database and HTTPS access are configured.
   uptimekuma:
+    profiles: [uptime]
     image: louislam/uptime-kuma:2
-    container_name: $UPTIMEKUMA_SERVICE_NAME
-    environment:
-    - PUID=$PUID
-    - PGID=$PGID
-    - TZ=$TZ
-    ports:
-    - "3001:3001"
-#Container access controlled by traefik file 
-#    labels:
-#    - traefik.enable=true 
-#    - traefik.http.routers.$UPTIMEKUMA_SERVICE_NAME.rule=Host(`$UPTIMEKUMA_ADDR_NAME.$DOMAIN`)
-#    - traefik.http.routers.$UPTIMEKUMA_SERVICE_NAME.entrypoints=web
-#    - traefik.http.routers.$UPTIMEKUMA_SERVICE_NAME-https.rule=Host(`$UPTIMEKUMA_ADDR_NAME.$DOMAIN`)
-#    - traefik.http.routers.$UPTIMEKUMA_SERVICE_NAME-https.entrypoints=webs
-#    - traefik.http.routers.$UPTIMEKUMA_SERVICE_NAME-https.tls=true
-#    - traefik.http.routers.$UPTIMEKUMA_SERVICE_NAME-https.service=$UPTIMEKUMA_SERVICE_NAME
-#    - traefik.http.routers.$UPTIMEKUMA_SERVICE_NAME-https.tls.certresolver=$CERTRESOLVER
-#    - traefik.http.services.$UPTIMEKUMA_SERVICE_NAME.loadbalancer.server.port=3001
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      - type: volume
-        source: uptime-kuma
-        target: /app/data
-        volume:
-          nocopy: true  
-    networks:
-    - monitoring  
     restart: unless-stopped
+    environment:
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - uptime-kuma:/app/data
+    networks: [monitoring]
+    logging: *bounded-logs
 
+  # Enable after UniFi adoption and scoped InfluxDB credentials are configured.
   unifipoller:
+    profiles: [unifi]
     image: ghcr.io/unpoller/unpoller:latest
-    container_name: $UP_SERVICE_NAME
-    environment:
-      - UP_PROMETHEUS_DISABLE=$UP_PROMETHEUS_DISABLE
-      - UP_INFLUXDB_BUCKET=$UP_INFLUXDB_BUCKET
-      - UP_INFLUXDB_AUTH_TOKEN=$UP_INFLUXDB_AUTH_TOKEN
-      - UP_INFLUXDB_URL=$UP_INFLUXDB_URL
-      - UP_INFLUXDB_ORG=$UP_INFLUXDB_ORG
-      - UP_POLLER_DEBUG=$UP_POLLER_DEBUG      
-      - UP_UNIFI_DEFAULT_USER=$UP_UNIFI_DEFAULT_USER
-      - UP_UNIFI_DEFAULT_PASS=$UP_UNIFI_DEFAULT_PASS
-      - UP_UNIFI_DEFAULT_URL=$UP_UNIFI_DEFAULT_URL
-      - UP_UNIFI_DEFAULT_SAVE_DPI=$UP_UNIFI_DEFAULT_SAVE_DPI
-    volumes:
-    - /etc/localtime:/etc/localtime:ro
-    - /etc/timezone:/etc/timezone:ro
-    networks:
-      - monitoring  
     restart: unless-stopped
+    volumes:
+      - "${UNPOLLER_CONFIG_FILE:-./unpoller.local.conf}:/etc/unpoller/up.conf:ro"
+    networks: [monitoring]
+    logging: *bounded-logs
 
 networks:
   monitoring:
     name: monitoring
-    ipam:
-      driver: default
-      config:
-        - subnet: $MONITORING_SUBNET
-          gateway: $MONITORING_GW
-
-configs:
-  snmp-exporter:
-    file: /mnt/docker/ymls/snmp_exporter-config.yml
-  prometheus:
-    file: /mnt/docker/ymls/prometheus-config.yml
 
 volumes:
-  grafana:
-    driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/grafana"
-  
-  prometheus:
-    driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/prometheus"   
-
-#DB storage is now directly in sonne
-#  influxdb-data:
-#    driver_opts:
-#      type: "nfs4"
-#      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-#      device: "$NAS_PATH/influxdb/data"
-
-#DB storage is now directly in sonne
-#  influxdb-config:
-#    driver_opts:
-#      type: "nfs4"
-#      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-#      device: "$NAS_PATH/influxdb/config"
-
   uptime-kuma:
-    driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/uptime-kuma"
+
+secrets:
+  grafana_db_password:
+    environment: GRAFANA_DB_PASSWORD
+  grafana_admin_password:
+    environment: GRAFANA_ADMIN_PASSWORD
+  grafana_secret_key:
+    environment: GRAFANA_SECRET_KEY
