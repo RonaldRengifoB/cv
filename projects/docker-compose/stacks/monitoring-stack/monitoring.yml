@@ -1,22 +1,52 @@
 version: "3.7"
 
+x-monitoring-logging: &monitoring-logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   grafana:
     image: grafana/grafana-oss:latest
     container_name: $GRAFANA_SERVICE_NAME
     restart: unless-stopped
+    logging: *monitoring-logging
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS --max-time 5 http://127.0.0.1:3000/api/health >/dev/null 2>&1 || wget -q -T 5 -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "--cacert", "/etc/monitoring/tls/ca.crt", "https://localhost:3000/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 60s
-    user: $PUID #uid for axl  
+    user: "${GRAFANA_PUID:-472}:${GRAFANA_PGID:-472}" # dedicated service identity
     environment:
+    - TZ=${TZ:-America/Bogota}
+    - GF_DATE_FORMATS_DEFAULT_TIMEZONE=${TZ:-America/Bogota}
+    - GF_SERVER_PROTOCOL=https
     - GF_SERVER_DOMAIN=$GRAFANA_ADDR_NAME.$DOMAIN
-    - GF_INSTALL_PLUGINS=grafana-clock-panel,yesoreyeram-infinity-datasource 
+    - GF_SERVER_ROOT_URL=https://$GRAFANA_ADDR_NAME.$DOMAIN/
+    - GF_PLUGINS_PREINSTALL=${GRAFANA_INSTALL_PLUGINS:-grafana-clock-panel,yesoreyeram-infinity-datasource}
+    - GF_SERVER_CERT_FILE=/etc/monitoring/tls/server.crt
+    - GF_SERVER_CERT_KEY=/etc/monitoring/tls/server.key
+    - GF_DATABASE_TYPE=postgres
+    - GF_DATABASE_HOST=${GRAFANA_DB_HOST:?Set the dedicated database host and port}
+    - GF_DATABASE_NAME=${GRAFANA_DB_NAME:?Set the dedicated database name}
+    - GF_DATABASE_USER=${GRAFANA_DB_USER:?Set the dedicated database role}
+    - GF_DATABASE_PASSWORD__FILE=/run/secrets/grafana_db_password
+    - GF_DATABASE_SSL_MODE=verify-full
+    - GF_DATABASE_CA_CERT_PATH=/etc/monitoring/db-ca.crt
+    - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+    - GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/grafana_admin_password
+    - GF_SECURITY_SECRET_KEY__FILE=/run/secrets/grafana_secret_key
+    - GF_SECURITY_COOKIE_SECURE=true
+    - GF_AUTH_ANONYMOUS_ENABLED=false
+    - GF_USERS_ALLOW_SIGN_UP=false
     ports:
-    - 3000:3000
+    - "${MONITORING_BIND_IP:?Set infrastructure bind address}:3000:3000"
 #Container access controlled by traefik file 
 #    labels:
 #    - traefik.enable=true 
@@ -31,11 +61,29 @@ services:
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
+      - "${GRAFANA_TLS_DIR:?Set local TLS directory}:/etc/monitoring/tls:ro"
+      - "${GRAFANA_DB_CA_FILE:?Set local database CA certificate}:/etc/monitoring/db-ca.crt:ro"
       - type: volume
         source: grafana
         target: /var/lib/grafana
         volume:
           nocopy: true  
+    secrets:
+      - source: grafana_db_password
+        target: grafana_db_password
+        uid: "${GRAFANA_PUID:-472}"
+        gid: "${GRAFANA_PGID:-472}"
+        mode: 0400
+      - source: grafana_admin_password
+        target: grafana_admin_password
+        uid: "${GRAFANA_PUID:-472}"
+        gid: "${GRAFANA_PGID:-472}"
+        mode: 0400
+      - source: grafana_secret_key
+        target: grafana_secret_key
+        uid: "${GRAFANA_PUID:-472}"
+        gid: "${GRAFANA_PGID:-472}"
+        mode: 0400
     networks:
     - monitoring  
 
@@ -43,14 +91,19 @@ services:
     image: prom/prometheus:latest
     container_name: $PROMETHEUS_SERVICE_NAME
     restart: unless-stopped
+    logging: *monitoring-logging
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS --max-time 5 http://127.0.0.1:9090/-/ready >/dev/null 2>&1 || wget -q -T 5 -O /dev/null http://127.0.0.1:9090/-/ready || exit 1"]
+      test: ["CMD", "/bin/promtool", "check", "ready", "--http.config.file=/etc/prometheus/client.yml", "--url=https://localhost:9090"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 60s
     ports:
-    - 9090:9090
+    - "${MONITORING_BIND_IP:?Set infrastructure bind address}:9090:9090"
 #Container access controlled by traefik file 
 #    labels:
 #    - traefik.enable=true 
@@ -62,12 +115,19 @@ services:
 #    - traefik.http.routers.$PROMETHEUS_SERVICE_NAME-https.service=$PROMETHEUS_SERVICE_NAME
 #    - traefik.http.routers.$PROMETHEUS_SERVICE_NAME-https.tls.certresolver=$CERTRESOLVER
 #    - traefik.http.services.$PROMETHEUS_SERVICE_NAME.loadbalancer.server.port=9090
+    environment:
+    - TZ=${TZ:-America/Bogota}
     configs:
       - source: prometheus
-        target: /etc/prometheus/prometheus-config.yml    
+        target: /etc/prometheus/prometheus-config.yml
+      - source: prometheus-web
+        target: /etc/prometheus/web.yml
+      - source: prometheus-client
+        target: /etc/prometheus/client.yml    
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
+      - "${PROMETHEUS_TLS_DIR:?Set local TLS directory}:/etc/monitoring/tls:ro"
       - type: volume
         source: prometheus
         target: /prometheus
@@ -76,18 +136,26 @@ services:
     command:
     - '--config.file=/etc/prometheus/prometheus-config.yml'
     - '--storage.tsdb.path=/prometheus'
-    - '--storage.tsdb.retention.time=30d' #data retention to 30 days
-    - '--web.enable-lifecycle'
+    - '--storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-30d}' #data retention to 30 days
+    - '--storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-10GB}' #bound telemetry growth
+    - '--web.config.file=/etc/prometheus/web.yml'
+    # Reload from the trusted host instead of exposing the lifecycle endpoint.
+    # - '--web.enable-lifecycle'
     networks:
     - monitoring
-    user: '1000' #uid for axl  
+    user: "${PROMETHEUS_PUID:-65534}:${PROMETHEUS_PGID:-65534}" # dedicated service identity
 
   node_exporter:
+    # Enable only after its dependencies and network access are verified.
+    profiles: [agents]
     image: quay.io/prometheus/node-exporter:latest
     container_name: $NODE_EXPORTER_SERVICE_NAME
     restart: unless-stopped
+    logging: *monitoring-logging
+    environment:
+    - TZ=${TZ:-America/Bogota}
     ports:
-      - 9100:9100
+      - "127.0.0.1:9100:9100" # local diagnostics; central scrapes via monitoring network
     command:
     - '--path.rootfs=/host'
     pid: host
@@ -99,9 +167,14 @@ services:
     - monitoring  
 
   snmp_exporter:
+    # Enable only after its dependencies and network access are verified.
+    profiles: [snmp]
     image: prom/snmp-exporter
     container_name: $SNMP_EXPORTER_SERVICE_NAME
     restart: unless-stopped
+    logging: *monitoring-logging
+    environment:
+    - TZ=${TZ:-America/Bogota}
     configs:
       - source: snmp-exporter
         target: /etc/snmp_exporter/snmp_exporter-config.yml
@@ -113,25 +186,30 @@ services:
     networks:
     - monitoring
     ports:
-    - 9116:9116
+    - "127.0.0.1:9116:9116" # central scrapes via monitoring network
 
   cadvisor:
+    # Enable only after its dependencies and network access are verified.
+    profiles: [agents]
     image: gcr.io/cadvisor/cadvisor:latest
     container_name: $CADVISOR_SERVICE_NAME
     restart: unless-stopped
+    logging: *monitoring-logging
+    environment:
+    - TZ=${TZ:-America/Bogota}
     ports:
-    - 9101:8080
+    - "127.0.0.1:9101:8080" # local diagnostics; central scrapes via monitoring network
     volumes:
     - /etc/localtime:/etc/localtime:ro
     - /etc/timezone:/etc/timezone:ro
     - /:/rootfs:ro
-    - /var/run:/var/run:rw
+    - /var/run:/var/run:ro # avoid writable host bind
     - /sys:/sys:ro
     - /var/lib/docker/:/var/lib/docker:ro
     networks:
     - monitoring
 
-#Disabled - this container is running in sonne
+#Disabled - database engines now run on DB-Stack; original example retained
 #  influxdb:
 #    container_name: $INFLUXDB_SERVICE_NAME
 #    image: influxdb:2.1-alpine
@@ -166,14 +244,16 @@ services:
 #    restart: unless-stopped
   
   uptimekuma:
+    # Enable only after its dependencies and network access are verified.
+    profiles: [uptime]
     image: louislam/uptime-kuma:2
     container_name: $UPTIMEKUMA_SERVICE_NAME
     environment:
     - PUID=$PUID
     - PGID=$PGID
-    - TZ=$TZ
+    - TZ=${TZ:-America/Bogota}
     ports:
-    - "3001:3001"
+    - "127.0.0.1:3001:3001" # pending secured HTTPS route
 #Container access controlled by traefik file 
 #    labels:
 #    - traefik.enable=true 
@@ -196,11 +276,16 @@ services:
     networks:
     - monitoring  
     restart: unless-stopped
+    logging: *monitoring-logging
 
   unifipoller:
+    # Enable only after its dependencies and network access are verified.
+    profiles: [unifi]
     image: ghcr.io/unpoller/unpoller:latest
     container_name: $UP_SERVICE_NAME
     environment:
+      - TZ=${TZ:-America/Bogota}
+      # Original settings: credential values come from Infisical when this profile is enabled.
       - UP_PROMETHEUS_DISABLE=$UP_PROMETHEUS_DISABLE
       - UP_INFLUXDB_BUCKET=$UP_INFLUXDB_BUCKET
       - UP_INFLUXDB_AUTH_TOKEN=$UP_INFLUXDB_AUTH_TOKEN
@@ -217,6 +302,7 @@ services:
     networks:
       - monitoring  
     restart: unless-stopped
+    logging: *monitoring-logging
 
 networks:
   monitoring:
@@ -229,31 +315,37 @@ networks:
 
 configs:
   snmp-exporter:
-    file: /mnt/docker/ymls/snmp_exporter-config.yml
+    file: "${SNMP_EXPORTER_CONFIG_FILE:-./snmp-config.local.yml}"
   prometheus:
-    file: /mnt/docker/ymls/prometheus-config.yml
+    file: "${PROMETHEUS_CONFIG_DIR:?Set protected config directory}/prometheus.yml"
+  prometheus-web:
+    file: "${PROMETHEUS_CONFIG_DIR:?Set protected config directory}/web.yml"
+  prometheus-client:
+    file: "${PROMETHEUS_CONFIG_DIR:?Set protected config directory}/client.yml"
 
 volumes:
   grafana:
+    # Grafana application state uses the dedicated PostgreSQL database.
     driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/grafana"
+      type: none
+      o: bind
+      device: "${GRAFANA_DATA_DIR:?Set local persistent data directory}"
   
   prometheus:
+    # Prometheus TSDB requires local storage (NFS is unsupported).
     driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/prometheus"   
+      type: none
+      o: bind
+      device: "${PROMETHEUS_DATA_DIR:?Set local persistent data directory}"   
 
-#DB storage is now directly in sonne
+#Database engine storage is on DB-Stack
 #  influxdb-data:
 #    driver_opts:
 #      type: "nfs4"
 #      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
 #      device: "$NAS_PATH/influxdb/data"
 
-#DB storage is now directly in sonne
+#Database engine storage is on DB-Stack
 #  influxdb-config:
 #    driver_opts:
 #      type: "nfs4"
@@ -265,3 +357,11 @@ volumes:
       type: "nfs4"
       o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
       device: "$NAS_PATH/uptime-kuma"
+
+secrets:
+  grafana_db_password:
+    environment: GRAFANA_DB_PASSWORD
+  grafana_admin_password:
+    environment: GRAFANA_ADMIN_PASSWORD
+  grafana_secret_key:
+    environment: GRAFANA_SECRET_KEY

@@ -3,6 +3,8 @@ version: "3.7"
 services:
   node_exporter:
     image: quay.io/prometheus/node-exporter:latest
+    environment:
+      TZ: "${TZ:-America/Bogota}"
     container_name: $NODE_EXPORTER_SERVICE_NAME
     command:
     - '--path.rootfs=/host'
@@ -19,6 +21,8 @@ services:
 
   cadvisor:
     image: gcr.io/cadvisor/cadvisor:latest
+    environment:
+      TZ: "${TZ:-America/Bogota}"
     container_name: $CADVISOR_SERVICE_NAME
     volumes:
     - /etc/localtime:/etc/localtime:ro
