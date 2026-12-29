@@ -96,6 +96,120 @@ services:
         max-file: "3"
     restart: unless-stopped
 
+  alloy_docker_proxy:
+    # Trusted socket adapter: no published port, write methods denied, and
+    # container inspect reduced to the three fields Alloy needs.
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    container_name: ${ALLOY_DOCKER_PROXY_SERVICE_NAME:-alloy-docker-proxy}
+    user: "101:101"
+    group_add:
+    - "${ALLOY_DOCKER_SOCKET_GID:?Set the local Docker socket group ID}"
+    environment:
+      TZ: "${TZ:-America/Bogota}"
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock:ro
+    - type: bind
+      source: ${ALLOY_DOCKER_PROXY_CONFIG_DIR:?Set the reviewed proxy configuration directory}/nginx.conf
+      target: /etc/nginx/nginx.conf
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${ALLOY_DOCKER_PROXY_CONFIG_DIR:?Set the reviewed proxy configuration directory}/docker-log-proxy.conf
+      target: /etc/nginx/conf.d/default.conf
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${ALLOY_DOCKER_PROXY_CONFIG_DIR:?Set the reviewed proxy configuration directory}/docker-guard.js
+      target: /etc/nginx/docker-guard.js
+      read_only: true
+      bind:
+        create_host_path: false
+    tmpfs:
+    - /tmp
+    networks:
+      monitoring:
+        aliases:
+        - alloy-docker-proxy
+    security_opt:
+    - no-new-privileges:true
+    read_only: true
+    cap_drop:
+    - ALL
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  alloy:
+    image: grafana/alloy:latest
+    container_name: ${ALLOY_SERVICE_NAME:-alloy}
+    user: "101:101"
+    group_add:
+    - "${ALLOY_JOURNAL_GID:?Set the local systemd journal group ID}"
+    environment:
+      TZ: "${TZ:-America/Bogota}"
+      ALLOY_HOST_NAME: "${ALLOY_HOST_NAME:?Set the monitored host name}"
+      ALLOY_SITE: "${ALLOY_SITE:?Set the monitored site}"
+      ALLOY_LOKI_URL: "${ALLOY_LOKI_URL:?Set the verified TLS push endpoint}"
+      ALLOY_LOKI_USER: "${ALLOY_LOKI_USER:?Set the scoped writer identity}"
+      ALLOY_DOCKER_NAME_REGEX: "${ALLOY_DOCKER_NAME_REGEX:?Set the reviewed container allowlist regex}"
+      ALLOY_SSH_IDENTIFIER: "${ALLOY_SSH_IDENTIFIER:-sshd}"
+      ALLOY_SUDO_IDENTIFIER: "${ALLOY_SUDO_IDENTIFIER:-sudo}"
+    command:
+    - run
+    - --disable-reporting
+    - --server.http.listen-addr=127.0.0.1:12345
+    - --storage.path=/alloy-data
+    - /etc/alloy/config.alloy
+    volumes:
+    - /var/log/journal:/var/log/journal:ro
+    - /run/log/journal:/run/log/journal:ro
+    - /etc/machine-id:/etc/machine-id:ro
+    - type: bind
+      source: ${ALLOY_CONFIG_FILE:?Set the reviewed agent configuration file}
+      target: /etc/alloy/config.alloy
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${ALLOY_TLS_DIR:?Set the public CA trust directory}
+      target: /etc/alloy/tls
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${ALLOY_DATA_DIR:?Set the local persistent agent data directory}
+      target: /alloy-data
+      bind:
+        create_host_path: false
+    secrets:
+    - source: alloy_loki_password
+      target: alloy_loki_password
+      uid: "101"
+      gid: "101"
+      mode: 0400
+    tmpfs:
+    - /tmp
+    networks:
+    - monitoring
+    depends_on:
+    - alloy_docker_proxy
+    security_opt:
+    - no-new-privileges:true
+    read_only: true
+    cap_drop:
+    - ALL
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
 networks:
   monitoring:
     name: ${MONITORING_NETWORK_NAME:-gen-monitoring}
@@ -104,3 +218,7 @@ networks:
       config:
         - subnet: $MONITORING_SUBNET
           gateway: $MONITORING_GW
+
+secrets:
+  alloy_loki_password:
+    environment: ALLOY_LOKI_PASSWORD
