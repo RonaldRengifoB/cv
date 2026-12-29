@@ -8,38 +8,97 @@ services:
     container_name: $NODE_EXPORTER_SERVICE_NAME
     command:
     - '--path.rootfs=/host'
+    - '--web.listen-address=127.0.0.1:19100'
+    network_mode: host
     pid: host
     volumes:
     - '/:/host:ro,rslave'
     - /etc/localtime:/etc/localtime:ro
-    - /etc/timezone:/etc/timezone:ro    
-    networks:
-    - monitoring 
-    ports:
-      - 9100:9100
+    - /etc/timezone:/etc/timezone:ro
+    security_opt:
+    - no-new-privileges:true
+    read_only: true
+    cap_drop:
+    - ALL
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:latest
+    image: ghcr.io/google/cadvisor:latest
     environment:
       TZ: "${TZ:-America/Bogota}"
     container_name: $CADVISOR_SERVICE_NAME
+    command:
+    - '--docker_only=true'
+    - '--store_container_labels=false'
+    - '--whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service'
     volumes:
     - /etc/localtime:/etc/localtime:ro
-    - /etc/timezone:/etc/timezone:ro    
+    - /etc/timezone:/etc/timezone:ro
     - /:/rootfs:ro
-    - /var/run:/var/run:rw
+    # cAdvisor is a trusted host agent. A read-only socket bind does not
+    # restrict Docker or containerd API permissions.
+    - /var/run/docker.sock:/var/run/docker.sock:ro
+    - /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro
     - /sys:/sys:ro
     - /var/lib/docker/:/var/lib/docker:ro
     networks:
     - monitoring
     ports:
-    - 9101:8080
+      - 127.0.0.1:19101:8080
+    security_opt:
+    - no-new-privileges:true
+    read_only: true
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  metrics_proxy:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    environment:
+      TZ: "${TZ:-America/Bogota}"
+    container_name: $METRICS_PROXY_SERVICE_NAME
+    network_mode: host
+    user: "101:101"
+    volumes:
+    - /etc/localtime:/etc/localtime:ro
+    - /etc/timezone:/etc/timezone:ro
+    - type: bind
+      source: ${MONITORING_PROXY_CONFIG_FILE:?Set the local metrics proxy configuration}
+      target: /etc/nginx/conf.d/default.conf
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${MONITORING_TLS_DIR:?Set the local metrics TLS directory}
+      target: /etc/monitoring/tls
+      read_only: true
+      bind:
+        create_host_path: false
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    read_only: true
+    cap_drop:
+    - ALL
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
 
 networks:
   monitoring:
-    name: monitoring
+    name: ${MONITORING_NETWORK_NAME:-gen-monitoring}
     ipam:
       driver: default
       config:
