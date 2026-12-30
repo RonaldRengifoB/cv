@@ -381,8 +381,8 @@ services:
     - loki
 
   alloy_syslog:
-    # Central receiver; appliance listeners are not published until their
-    # source ACLs and protocols are reviewed. Host agents remain separate.
+    # Dedicated TLS listeners, each restricted to its appliance source.
+    # Host agents remain separate; apply the firewall before publishing.
     image: grafana/alloy:latest
     container_name: ${ALLOY_SYSLOG_SERVICE_NAME:-alloy-syslog}
     restart: unless-stopped
@@ -395,9 +395,16 @@ services:
     - ALL
     environment:
     - TZ=${TZ:-America/Bogota}
+    - ALLOY_SYSLOG_NAS_HOST=${ALLOY_SYSLOG_NAS_HOST:?Set the approved appliance label}
+    - ALLOY_SYSLOG_NAS_SITE=${ALLOY_SYSLOG_NAS_SITE:?Set the approved appliance label}
+    - ALLOY_SYSLOG_ROUTER_A_HOST=${ALLOY_SYSLOG_ROUTER_A_HOST:?Set the approved appliance label}
+    - ALLOY_SYSLOG_ROUTER_A_SITE=${ALLOY_SYSLOG_ROUTER_A_SITE:?Set the approved appliance label}
+    - ALLOY_SYSLOG_ROUTER_B_HOST=${ALLOY_SYSLOG_ROUTER_B_HOST:?Set the approved appliance label}
+    - ALLOY_SYSLOG_ROUTER_B_SITE=${ALLOY_SYSLOG_ROUTER_B_SITE:?Set the approved appliance label}
     command:
     - run
     - --disable-reporting
+    - --stability.level=experimental
     - --server.http.listen-addr=127.0.0.1:12345
     - --storage.path=/alloy-data
     - /etc/alloy/config.alloy
@@ -421,6 +428,10 @@ services:
         create_host_path: false
     tmpfs:
     - /tmp
+    ports:
+    - "${ALLOY_SYSLOG_BIND_IP:?Set the infrastructure bind address}:1514:1514/tcp"
+    - "${ALLOY_SYSLOG_BIND_IP:?Set the infrastructure bind address}:1515:1515/tcp"
+    - "${ALLOY_SYSLOG_BIND_IP:?Set the infrastructure bind address}:1516:1516/tcp"
     networks:
     - logging
     depends_on:
