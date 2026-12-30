@@ -1,8 +1,8 @@
 version: "3.2"
 services:
-  dashy:
-    image: lissy93/dashy:4.10.0
-    container_name: ${DASHY_SERVICE_NAME:?Set service name}
+  homarr:
+    image: ghcr.io/homarr-labs/homarr:v2.17.1
+    container_name: ${HOMARR_SERVICE_NAME:?Set service name}
     user: "1000:1000"
     restart: unless-stopped
     read_only: true
@@ -11,27 +11,42 @@ services:
     security_opt:
       - no-new-privileges:true
     tmpfs:
-      - /tmp
+      - /tmp:uid=1000,gid=1000,mode=0700
+      - /run/nginx:uid=1000,gid=1000,mode=0700
+      - /var/cache/nginx:uid=1000,gid=1000,mode=0700
+      - /var/log/nginx:uid=1000,gid=1000,mode=0700
+      - /var/lib/nginx:uid=1000,gid=1000,mode=0700
+      - /app/apps/nextjs/.next/cache:uid=1000,gid=1000,mode=0700
     environment:
       - TZ=${TZ:-America/Bogota}
-      - SSL_PORT=8443
-      - SSL_PRIV_KEY_PATH=/run/dashy-tls/key.pem
-      - SSL_PUB_KEY_PATH=/run/dashy-tls/cert.pem
-      - DISABLE_PROXY_ENDPOINTS=true
-      - ENABLE_API=false
-      - DASHY_SERVER_DOMAIN=${DASHY_SERVER_DOMAIN:?Set private dashboard hostname}
-    # Access controlled by the private Traefik file provider.
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      - ${DASHY_DATA_DIR:?Set protected dashboard configuration directory}:/app/user-data:ro
-      - ${DASHY_TLS_KEY_FILE:?Set protected backend key}:/run/dashy-tls/key.pem:ro
-      - ${DASHY_TLS_CERT_FILE:?Set signed backend certificate}:/run/dashy-tls/cert.pem:ro
-      - ${DASHY_BACKEND_CA_FILE:?Set trusted backend CA}:/run/dashy-tls/ca.crt:ro
+      - BASE_URL=https://${HOMARR_SERVER_DOMAIN:?Set private portal domain}
+      - HOMARR_SERVER_DOMAIN=${HOMARR_SERVER_DOMAIN:?Set private portal domain}
+      - DB_DRIVER=node-postgres
+      - DB_DIALECT=postgresql
+      - DB_URL_FILE=/run/secrets/homarr_db_url
+      - SECRET_ENCRYPTION_KEY_FILE=/run/secrets/homarr_encryption_key
+      - NODE_EXTRA_CA_CERTS=/run/homarr-tls/ca.crt
+      - ENABLE_DOCKER=false
+      - ENABLE_KUBERNETES=false
+      - NO_EXTERNAL_CONNECTION=true
+      - HOMARR_DISABLE_IPV6=true
+      - HOMARR_TRUSTED_PROXIES=${HOMARR_TRUSTED_PROXY:?Set exact gateway source}
+    extra_hosts:
+      - "postgres.internal:${HOMARR_DB_ADDR:?Set verified PostgreSQL endpoint}"
     networks:
-      - internalapps
+      - homarr
     ports:
-      - "${DASHY_BIND_ADDR:?Set private application host address}:8880:8443"
+      - "${HOMARR_BIND_ADDR:?Set private application host address}:8880:8443"
+    volumes:
+      - ${HOMARR_DATA_DIR:?Set protected local appdata}:/appdata
+      - ${HOMARR_NGINX_RUNTIME_FILE:?Set protected ephemeral nginx runtime file}:/etc/nginx/nginx.conf
+      - ${HOMARR_NGINX_TEMPLATE_FILE:?Set reviewed TLS nginx template}:/etc/nginx/templates/nginx.conf:ro
+      - ${HOMARR_REDIS_CONFIG_FILE:?Set loopback cache config}:/app/redis.conf:ro
+      - ${HOMARR_TLS_KEY_FILE:?Set protected TLS key}:/run/homarr-tls/key.pem:ro
+      - ${HOMARR_TLS_CERT_FILE:?Set signed TLS certificate}:/run/homarr-tls/cert.pem:ro
+      - ${HOMARR_CA_FILE:?Set trusted CA}:/run/homarr-tls/ca.crt:ro
+      - ${HOMARR_DB_URL_FILE:?Set protected database URL}:/run/secrets/homarr_db_url:ro
+      - ${HOMARR_ENCRYPTION_KEY_FILE:?Set protected encryption key}:/run/secrets/homarr_encryption_key:ro
     healthcheck:
       test:
         - CMD
@@ -39,14 +54,14 @@ services:
         - -e
         - >-
           const https=require('https'),fs=require('fs');
-          const req=https.get({hostname:'127.0.0.1',port:8443,path:'/',
-          servername:process.env.DASHY_SERVER_DOMAIN,ca:fs.readFileSync('/run/dashy-tls/ca.crt'),
+          const req=https.get({hostname:'127.0.0.1',port:8443,path:'/api/health/live',
+          servername:process.env.HOMARR_SERVER_DOMAIN,ca:fs.readFileSync('/run/homarr-tls/ca.crt'),
           rejectUnauthorized:true,timeout:3000},res=>{res.resume();process.exit(res.statusCode===200?0:1)});
           req.on('timeout',()=>{req.destroy();process.exit(1)});req.on('error',()=>process.exit(1));
       interval: 30s
       timeout: 5s
       retries: 5
-      start_period: 60s
+      start_period: 120s
     logging:
       driver: local
       options:
@@ -443,6 +458,14 @@ networks:
       config:
         - subnet: ${N8N_RUNNER_SUBNET:?Set isolated runner subnet}
           gateway: ${N8N_RUNNER_GW:?Set isolated runner gateway}
+
+  homarr:
+    name: ${HOMARR_NETWORK_NAME:?Set isolated portal network}
+    ipam:
+      driver: default
+      config:
+        - subnet: ${HOMARR_SUBNET:?Set portal subnet}
+          gateway: ${HOMARR_GW:?Set portal gateway}
 
 volumes:
   shlink:
