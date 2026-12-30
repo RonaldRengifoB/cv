@@ -1,37 +1,57 @@
 version: "3.2"
 services:
   dashy:
-    profiles: ["dashy"]
-    image: lissy93/dashy:latest
-    container_name: $DASHY_SERVICE_NAME
+    image: lissy93/dashy:4.10.0
+    container_name: ${DASHY_SERVICE_NAME:?Set service name}
+    user: "1000:1000"
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
     environment:
-      - PUID=$PUID
-      - PGID=$PGID
-#Container access controlled by traefik file 
-#    labels:
-#    - traefik.enable=true 
-#    - traefik.http.routers.$DASHY_SERVICE_NAME.rule=Host(`$DOMAIN`) || Host(`$DASHY_ADDR_NAME.$DOMAIN`) || Host(`www.$DOMAIN`)
-#    - traefik.http.routers.$DASHY_SERVICE_NAME.entrypoints=web
-#    - traefik.http.routers.$DASHY_SERVICE_NAME-https.rule=Host(`$DOMAIN`) || Host(`$DASHY_ADDR_NAME.$DOMAIN`) || Host(`www.$DOMAIN`)
-#    - traefik.http.routers.$DASHY_SERVICE_NAME-https.entrypoints=webs
-#    - traefik.http.routers.$DASHY_SERVICE_NAME-https.middlewares=$AUTHELIA_SERVICE_NAME@docker
-#    - traefik.http.routers.$DASHY_SERVICE_NAME-https.middlewares=$DASHY_SERVICE_NAME-apexredirect@docker
-#    - traefik.http.routers.$DASHY_SERVICE_NAME-https.tls=true
-#    - traefik.http.routers.$DASHY_SERVICE_NAME-https.service=$DASHY_SERVICE_NAME
-#    - traefik.http.routers.$DASHY_SERVICE_NAME-https.tls.certresolver=$CERTRESOLVER
-#    - traefik.http.middlewares.$DASHY_SERVICE_NAME-apexredirect.redirectRegex.regex=^https:\/\/(?:www\.)?$DOMAIN/(.*)
-#    - traefik.http.middlewares.$DASHY_SERVICE_NAME-apexredirect.redirectRegex.replacement=https://$DASHY_ADDR_NAME.$DOMAIN/$${1}
-#    - traefik.http.middlewares.$DASHY_SERVICE_NAME-apexredirect.redirectRegex.permanent=true
-#    - traefik.http.services.$DASHY_SERVICE_NAME.loadbalancer.server.port=80
+      - TZ=${TZ:-America/Bogota}
+      - SSL_PORT=8443
+      - SSL_PRIV_KEY_PATH=/run/dashy-tls/key.pem
+      - SSL_PUB_KEY_PATH=/run/dashy-tls/cert.pem
+      - DISABLE_PROXY_ENDPOINTS=true
+      - ENABLE_API=false
+      - DASHY_SERVER_DOMAIN=${DASHY_SERVER_DOMAIN:?Set private dashboard hostname}
+    # Access controlled by the private Traefik file provider.
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
-      - /mnt/docker/ymls/dashy-config.yml:/app/public/conf.yml
+      - ${DASHY_DATA_DIR:?Set protected dashboard configuration directory}:/app/user-data:ro
+      - ${DASHY_TLS_KEY_FILE:?Set protected backend key}:/run/dashy-tls/key.pem:ro
+      - ${DASHY_TLS_CERT_FILE:?Set signed backend certificate}:/run/dashy-tls/cert.pem:ro
+      - ${DASHY_BACKEND_CA_FILE:?Set trusted backend CA}:/run/dashy-tls/ca.crt:ro
     networks:
       - internalapps
     ports:
-      - 8880:80
-    restart: unless-stopped
+      - "${DASHY_BIND_ADDR:?Set private application host address}:8880:8443"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const https=require('https'),fs=require('fs');
+          const req=https.get({hostname:'127.0.0.1',port:8443,path:'/',
+          servername:process.env.DASHY_SERVER_DOMAIN,ca:fs.readFileSync('/run/dashy-tls/ca.crt'),
+          rejectUnauthorized:true,timeout:3000},res=>{res.resume();process.exit(res.statusCode===200?0:1)});
+          req.on('timeout',()=>{req.destroy();process.exit(1)});req.on('error',()=>process.exit(1));
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   n8n:
     image: docker.n8n.io/n8nio/n8n:3.7.6
