@@ -20,8 +20,7 @@ locals {
     db = {
         name = "nodedb"
         username = "dbnodeuser"
-        #i know i know
-        password = "dbn0d3supers3cr3t"
+        password = var.db_password
         port = "3306"
     }
 

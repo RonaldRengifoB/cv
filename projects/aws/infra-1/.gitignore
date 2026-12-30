@@ -4,3 +4,9 @@
 *.backup
 HELP.md
 HINTS.md
+
+# Never commit Terraform variable values, state copies, or saved plans.
+*.tfvars
+*.tfvars.json
+*.tfstate.*
+*.tfplan
