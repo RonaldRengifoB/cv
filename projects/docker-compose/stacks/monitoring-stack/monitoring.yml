@@ -442,7 +442,9 @@ services:
     - "${ALLOY_SYSLOG_BIND_IP:?Set the infrastructure bind address}:1515:1515/tcp"
     - "${ALLOY_SYSLOG_BIND_IP:?Set the infrastructure bind address}:1516:1516/tcp"
     networks:
-    - logging
+      logging: {}
+      monitoring:
+        ipv4_address: ${ALLOY_SYSLOG_INGRESS_IP:?Set the reserved receiver ingress address}
     depends_on:
     - loki
 
