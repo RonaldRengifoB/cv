@@ -45,6 +45,13 @@ services:
     - GF_SECURITY_COOKIE_SECURE=true
     - GF_AUTH_ANONYMOUS_ENABLED=false
     - GF_USERS_ALLOW_SIGN_UP=false
+    - GF_SMTP_ENABLED=true
+    - GF_SMTP_HOST=${GRAFANA_SMTP_HOST:?Set verified SMTP endpoint}
+    - GF_SMTP_USER=${GRAFANA_SMTP_USERNAME:?Set dedicated SMTP username}
+    - GF_SMTP_PASSWORD__FILE=/run/secrets/grafana_smtp_password
+    - GF_SMTP_FROM_ADDRESS=${GRAFANA_SMTP_FROM_ADDRESS:?Set approved Grafana sender}
+    - GF_SMTP_FROM_NAME=Grafana
+    - GF_SMTP_SKIP_VERIFY=false
     ports:
     - "${MONITORING_BIND_IP:?Set infrastructure bind address}:3000:3000"
 #Container access controlled by traefik file 
@@ -83,6 +90,9 @@ services:
         target: grafana_secret_key
         uid: "${GRAFANA_PUID:-472}"
         gid: "${GRAFANA_PGID:-472}"
+        mode: 0400
+      - source: grafana_smtp_password
+        target: grafana_smtp_password
         mode: 0400
     networks:
     - monitoring  
@@ -541,3 +551,5 @@ secrets:
     environment: GRAFANA_ADMIN_PASSWORD
   grafana_secret_key:
     environment: GRAFANA_SECRET_KEY
+  grafana_smtp_password:
+    file: "${GRAFANA_SMTP_PASSWORD_FILE:?Set protected local SMTP password file}"
