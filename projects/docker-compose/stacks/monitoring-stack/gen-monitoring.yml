@@ -186,12 +186,14 @@ services:
       target: /alloy-data
       bind:
         create_host_path: false
-    secrets:
-    - source: alloy_loki_password
-      target: alloy_loki_password
-      uid: "101"
-      gid: "101"
-      mode: 0400
+    # The writer remains in Infisical; materialize a protected file on
+    # the target host before deployment. No writable container rootfs.
+    - type: bind
+      source: ${ALLOY_LOKI_PASSWORD_FILE:?Set the protected local writer secret file}
+      target: /run/secrets/alloy_loki_password
+      read_only: true
+      bind:
+        create_host_path: false
     tmpfs:
     - /tmp
     networks:
@@ -219,6 +221,3 @@ networks:
         - subnet: $MONITORING_SUBNET
           gateway: $MONITORING_GW
 
-secrets:
-  alloy_loki_password:
-    environment: ALLOY_LOKI_PASSWORD
