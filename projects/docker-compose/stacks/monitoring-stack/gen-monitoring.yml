@@ -150,6 +150,8 @@ services:
     user: "101:101"
     group_add:
     - "${ALLOY_JOURNAL_GID:?Set the local systemd journal group ID}"
+    # Gateway-only access log reader group; other hosts keep their journal group.
+    - "${ALLOY_TRAEFIK_LOG_GID:-${ALLOY_JOURNAL_GID}}"
     environment:
       TZ: "${TZ:-America/Bogota}"
       ALLOY_HOST_NAME: "${ALLOY_HOST_NAME:?Set the monitored host name}"
@@ -184,6 +186,13 @@ services:
     - type: bind
       source: ${ALLOY_DATA_DIR:?Set the local persistent agent data directory}
       target: /alloy-data
+      bind:
+        create_host_path: false
+    # Optional gateway access log collection. Default to the existing public CA directory.
+    - type: bind
+      source: ${ALLOY_TRAEFIK_LOG_DIR:-${ALLOY_TLS_DIR}}
+      target: /etc/alloy/traefik-logs
+      read_only: true
       bind:
         create_host_path: false
     # The writer remains in Infisical; materialize a protected file on
