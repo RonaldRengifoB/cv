@@ -152,7 +152,8 @@ services:
     # Reload from the trusted host instead of exposing the lifecycle endpoint.
     # - '--web.enable-lifecycle'
     networks:
-    - monitoring
+      monitoring:
+        ipv4_address: ${PROMETHEUS_IP:?Set the reserved firewall-sensitive Prometheus address}
     user: "${PROMETHEUS_PUID:-65534}:${PROMETHEUS_PGID:-65534}" # dedicated service identity
 
   node_exporter:
