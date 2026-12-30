@@ -93,16 +93,8 @@ services:
         volume:
           nocopy: true
     secrets:
-      - source: n8n_db_password
-        target: n8n_db_password
-        uid: "1000"
-        gid: "1000"
-        mode: 0400
-      - source: n8n_encryption_key
-        target: n8n_encryption_key
-        uid: "1000"
-        gid: "1000"
-        mode: 0400
+      - n8n_db_password
+      - n8n_encryption_key
       - n8n_db_ca
       - n8n_tls_cert
       - n8n_tls_key
@@ -465,9 +457,9 @@ volumes:
 
 secrets:
   n8n_db_password:
-    environment: N8N_PGBD_PASSWORD
+    file: ${N8N_DB_PASSWORD_FILE:?Set protected local credential file}
   n8n_encryption_key:
-    environment: N8N_ENCRYPTION_KEY
+    file: ${N8N_ENCRYPTION_KEY_FILE:?Set protected local credential file}
   n8n_db_ca:
     file: ${N8N_DB_CA_FILE:?Set PostgreSQL CA path}
   n8n_tls_cert:
