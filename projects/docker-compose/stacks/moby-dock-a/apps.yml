@@ -190,28 +190,50 @@ services:
         max-file: "3"
 
   hbbs:
-    profiles: ["rustdesk"]
-    container_name: hbbs
+    container_name: $RUSTDESK_HBBS_SERVICE_NAME
     image: rustdesk/rustdesk-server:latest
+    user: "$RUSTDESK_PUID:$RUSTDESK_PGID"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
+      - TZ=$TZ
       - ALWAYS_USE_RELAY=Y
-    command: hbbs
+    command: ["hbbs", "-k", "_", "-r", "${RUSTDESK_RELAY_HOST}:21117"]
+    working_dir: /root
     volumes:
-      - ./data:/root
-    network_mode: "host"
-
+      - ${RUSTDESK_DATA_DIR:?Set protected local state}:/root
+    networks:
+      - rustdesk
+    ports:
+      - "${RUSTDESK_BIND_ADDR:?Set infrastructure IP}:21115:21115/tcp"
+      - "${RUSTDESK_BIND_ADDR:?Set infrastructure IP}:21116:21116/tcp"
+      - "${RUSTDESK_BIND_ADDR:?Set infrastructure IP}:21116:21116/udp"
     depends_on:
       - hbbr
     restart: unless-stopped
 
   hbbr:
-    profiles: ["rustdesk"]
-    container_name: hbbr
+    container_name: $RUSTDESK_HBBR_SERVICE_NAME
     image: rustdesk/rustdesk-server:latest
-    command: hbbr
+    user: "$RUSTDESK_PUID:$RUSTDESK_PGID"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=$TZ
+    command: ["hbbr", "-k", "_"]
+    working_dir: /root
     volumes:
-      - ./data:/root
-    network_mode: "host"
+      - ${RUSTDESK_DATA_DIR:?Set protected local state}:/root
+    networks:
+      - rustdesk
+    ports:
+      - "${RUSTDESK_BIND_ADDR:?Set infrastructure IP}:21117:21117/tcp"
     restart: unless-stopped
 
   syncthing:
@@ -519,6 +541,15 @@ networks:
       config:
         - subnet: ${UTILITY_APPS_SUBNET:?Set utility app subnet}
           gateway: ${UTILITY_APPS_GW:?Set utility app gateway}
+
+  rustdesk:
+    name: $RUSTDESK_NETWORK_NAME
+    ipam:
+      driver: default
+      config:
+        - subnet: $RUSTDESK_SUBNET
+          gateway: $RUSTDESK_GW
+
 
 volumes:
   shlink:
