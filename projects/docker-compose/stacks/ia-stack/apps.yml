@@ -33,8 +33,11 @@ services:
         target: /paperclip
         volume:
           nocopy: true   
+    depends_on:
+      - paperclip-db
     networks:
-      - ia_apps  
+      - ia_apps
+      - paperclip_db
     # Private management is published through the verified TLS proxy.
     restart: unless-stopped
 
@@ -107,6 +110,30 @@ services:
 
 
 
+  paperclip-db:
+    # Private same-VM session bridge; upstream TLS verifies the existing PostgreSQL certificate.
+    image: edoburu/pgbouncer@sha256:60da975e9d47dd4785df5f855ee803dd54a185cc9509a6c81497b18756cabc08
+    container_name: $PAPERCLIP_DB_PROXY_SERVICE_NAME
+    user: "70:70"
+    entrypoint: ["/usr/bin/pgbouncer"]
+    command: ["/etc/pgbouncer/pgbouncer.ini"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=$TZ
+    volumes:
+      - ${PAPERCLIP_DB_PROXY_CONFIG_FILE:?Set local proxy configuration}:/etc/pgbouncer/pgbouncer.ini:ro
+      - ${PAPERCLIP_DB_PROXY_AUTH_FILE:?Set protected authentication file}:/etc/pgbouncer/userlist.txt:ro
+      - ${IA_DB_CA_FILE:?Set public CA}:/etc/pgbouncer/ca.crt:ro
+    tmpfs:
+      - /tmp:uid=70,gid=70,mode=0700
+    networks:
+      - paperclip_db
+    restart: unless-stopped
+
   ia-proxy:
     image: nginxinc/nginx-unprivileged:stable-alpine
     container_name: $IA_PROXY_SERVICE_NAME
@@ -147,6 +174,14 @@ networks:
       config:
         - subnet: $IA_APPS_SUBNET
           gateway: $IA_APPS_GW
+
+  paperclip_db:
+    name: $PAPERCLIP_DB_NETWORK_NAME
+    ipam:
+      driver: default
+      config:
+        - subnet: $PAPERCLIP_DB_SUBNET
+          gateway: $PAPERCLIP_DB_GW
 
 volumes:
   paperclip:
