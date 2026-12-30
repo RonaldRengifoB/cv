@@ -389,57 +389,102 @@ services:
     restart: unless-stopped
 
   privatebin:
-    profiles: ["privatebin"]
-    image: privatebin/nginx-fpm-alpine:latest
-    container_name: $PRIVATEBIN_SERVICE_NAME
-    environment:
-      - TZ=$TZ
-#Container access controlled by traefik file 
-#    labels:
-#      - traefik.enable=true 
-#      - traefik.http.routers.$PRIVATEBIN_SERVICE_NAME.rule=Host(`$PRIVATEBIN_ADDR_NAME.$DOMAIN`)
-#      - traefik.http.routers.$PRIVATEBIN_SERVICE_NAME.entrypoints=web
-#      - traefik.http.routers.$PRIVATEBIN_SERVICE_NAME-https.rule=Host(`$PRIVATEBIN_ADDR_NAME.$DOMAIN`)
-#      - traefik.http.routers.$PRIVATEBIN_SERVICE_NAME-https.entrypoints=webs
-#      - traefik.http.routers.$PRIVATEBIN_SERVICE_NAME-https.tls=true
-#      - traefik.http.routers.$PRIVATEBIN_SERVICE_NAME-https.service=$PRIVATEBIN_SERVICE_NAME
-#      - traefik.http.routers.$PRIVATEBIN_SERVICE_NAME-https.tls.certresolver=$CERTRESOLVER
-#      - traefik.http.services.$PRIVATEBIN_SERVICE_NAME.loadbalancer.server.port=8080
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      - /mnt/docker/ymls/privatebin.php:/srv/cfg/conf.php:ro
-      - type: volume
-        source: privatebin
-        target: /srv/data
-        volume: 
-          nocopy: true  
-    networks:
-      - internalapps  
-    ports:
-    - 8886:8080
+    image: privatebin/nginx-fpm-alpine:2.1.1
+    container_name: ${PRIVATEBIN_SERVICE_NAME:?Set service name}
+    user: "65534:82"
     restart: unless-stopped
-  
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:uid=65534,gid=82,mode=0700
+      - /run:rw,exec,nosuid,nodev,uid=65534,gid=82,mode=0770
+      - /var/lib/nginx:uid=65534,gid=82,mode=0770
+    environment:
+      - TZ=${TZ:-America/Bogota}
+      - PHP_TZ=${TZ:-America/Bogota}
+      - PRIVATEBIN_SERVER_DOMAIN=${PRIVATEBIN_SERVER_DOMAIN:?Set private hostname}
+    volumes:
+      - ${PRIVATEBIN_DATA_DIR:?Set protected local ciphertext directory}:/srv/data
+      - ${PRIVATEBIN_CONFIG_FILE:?Set reviewed PrivateBin configuration}:/srv/cfg/conf.php:ro
+      - ${PRIVATEBIN_NGINX_FILE:?Set reviewed TLS server config}:/etc/nginx/http.d/site.conf:ro
+      - ${PRIVATEBIN_TLS_KEY_FILE:?Set backend private key}:/run/privatebin-tls/key.pem:ro
+      - ${PRIVATEBIN_TLS_CERT_FILE:?Set signed backend certificate}:/run/privatebin-tls/cert.pem:ro
+      - ${PRIVATEBIN_CA_FILE:?Set trusted CA}:/run/privatebin-tls/ca.crt:ro
+    networks:
+      - utility-apps
+    ports:
+      - "${PRIVATEBIN_BIND_ADDR:?Set private host address}:8886:8443"
+    healthcheck:
+      test:
+        - CMD
+        - php
+        - -r
+        - >-
+          $$c=stream_context_create(["ssl"=>["cafile"=>"/run/privatebin-tls/ca.crt","verify_peer"=>true,
+          "verify_peer_name"=>true,"peer_name"=>getenv("PRIVATEBIN_SERVER_DOMAIN")],"http"=>["timeout"=>3]]);
+          $$d=file_get_contents("https://127.0.0.1:8443/",false,$$c);
+          exit(is_string($$d)&&strpos($$d,"PrivateBin")!==false?0:1);
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   thelounge:
-    profiles: ["thelounge"]
-    image: lscr.io/linuxserver/thelounge:latest
-    container_name: $LOUNGE_SERVICE_NAME
-    environment:
-      - PUID=$PUID
-      - PGID=$PGID
-      - TZ=$TZ
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - type: volume
-        source: lounge
-        target: /config
-        volume:
-          nocopy: true   
-    networks:
-      - internalapps  
-    ports:
-      - 9000:9000
+    image: lscr.io/linuxserver/thelounge:v4.5.2-ls235
+    container_name: ${LOUNGE_SERVICE_NAME:?Set service name}
+    user: "1000:1000"
+    entrypoint: /usr/local/bin/thelounge
+    command: ["start"]
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700
+    environment:
+      - TZ=${TZ:-America/Bogota}
+      - THELOUNGE_HOME=/config
+      - LOUNGE_SERVER_DOMAIN=${LOUNGE_SERVER_DOMAIN:?Set private hostname}
+    volumes:
+      - ${LOUNGE_DATA_DIR:?Set protected local IRC state}:/config
+      - ${LOUNGE_CONFIG_FILE:?Set reviewed private IRC configuration}:/config/config.js:ro
+      - ${LOUNGE_TLS_KEY_FILE:?Set backend private key}:/run/lounge-tls/key.pem:ro
+      - ${LOUNGE_TLS_CERT_FILE:?Set signed backend certificate}:/run/lounge-tls/cert.pem:ro
+      - ${LOUNGE_CA_FILE:?Set trusted CA}:/run/lounge-tls/ca.crt:ro
+    networks:
+      - utility-apps
+    ports:
+      - "${LOUNGE_BIND_ADDR:?Set private host address}:9000:9000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const https=require('https'),fs=require('fs');
+          const req=https.get({hostname:'127.0.0.1',port:9000,path:'/',
+          servername:process.env.LOUNGE_SERVER_DOMAIN,ca:fs.readFileSync('/run/lounge-tls/ca.crt'),
+          rejectUnauthorized:true,timeout:3000},res=>{res.resume();process.exit(res.statusCode===200?0:1)});
+          req.on('timeout',()=>{req.destroy();process.exit(1)});req.on('error',()=>process.exit(1));
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 networks:
   internalapps:
@@ -467,24 +512,20 @@ networks:
         - subnet: ${HOMARR_SUBNET:?Set portal subnet}
           gateway: ${HOMARR_GW:?Set portal gateway}
 
+  utility-apps:
+    name: ${UTILITY_APPS_NETWORK_NAME:?Set isolated utility app network}
+    ipam:
+      driver: default
+      config:
+        - subnet: ${UTILITY_APPS_SUBNET:?Set utility app subnet}
+          gateway: ${UTILITY_APPS_GW:?Set utility app gateway}
+
 volumes:
   shlink:
     driver_opts:
       type: "nfs4"
       o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
       device: "$NAS_PATH/shlink/"
-
-  privatebin:
-    driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/privatebin/"
-  
-  lounge:
-    driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/lounge/"
 
   syncthing:
     driver_opts:
