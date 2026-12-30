@@ -1,6 +1,7 @@
 version: "3.2"
 services:
   dashy:
+    profiles: ["dashy"]
     image: lissy93/dashy:latest
     container_name: $DASHY_SERVICE_NAME
     environment:
@@ -33,21 +34,56 @@ services:
     restart: unless-stopped
 
   n8n:
-    image: docker.n8n.io/n8nio/n8n:latest
-    container_name: $N8N_SERVICE_NAME
+    image: docker.n8n.io/n8nio/n8n:3.7.6
+    container_name: ${N8N_SERVICE_NAME:?Set service name}
+    user: "1000:1000"
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
     environment:
-      - DB_TYPE=$DB_TYPE
-      - DB_POSTGRESDB_HOST=$DB_ADDR
-      - DB_POSTGRESDB_PORT=$N8N_PGDB_PORT
-      - DB_POSTGRESDB_DATABASE=$N8N_PGBD_DB
-      - DB_POSTGRESDB_USER=$N8N_PGBD_USER
-      - DB_POSTGRESDB_PASSWORD=$N8N_PGBD_PASSWORD
-      - N8N_RUNNERS_MODE=$N8N_RUNNERS_MODE
-      - N8N_RUNNERS_AUTH_TOKEN=$N8N_RUNNERS_AUTH_TOKEN
-      - N8N_RUNNERS_BROKER_LISTEN_ADDRESS=$N8N_RUNNERS_BROKER_LISTEN_ADDRESS
+      - TZ=${TZ:-America/Bogota}
+      - GENERIC_TIMEZONE=${TZ:-America/Bogota}
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=${DB_ADDR:?Set verified database endpoint}
+      - DB_POSTGRESDB_PORT=${N8N_PGDB_PORT:-5432}
+      - DB_POSTGRESDB_DATABASE=${N8N_PGBD_DB:?Set dedicated database name}
+      - DB_POSTGRESDB_USER=${N8N_PGBD_USER:?Set dedicated database role}
+      - DB_POSTGRESDB_PASSWORD_FILE=/run/secrets/n8n_db_password
+      - DB_POSTGRESDB_SSL_ENABLED=true
+      - DB_POSTGRESDB_SSL_CA_FILE=/run/secrets/n8n_db_ca
+      - DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED=true
+      - N8N_ENCRYPTION_KEY_FILE=/run/secrets/n8n_encryption_key
+      - N8N_RUNNERS_MODE=external
+      - N8N_RUNNERS_AUTH_TOKEN=${N8N_RUNNERS_AUTH_TOKEN:?Set dedicated runner token}
+      - N8N_RUNNERS_BROKER_LISTEN_ADDRESS=${N8N_RUNNERS_BROKER_LISTEN_ADDRESS:?Set isolated broker address}
+      - N8N_HOST=${N8N_SERVER_DOMAIN:?Set private server name}
+      - N8N_LISTEN_ADDRESS=${N8N_LISTEN_ADDRESS:?Set application network address}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=https
+      - N8N_SSL_CERT=/run/secrets/n8n_tls_cert
+      - N8N_SSL_KEY=/run/secrets/n8n_tls_key
+      - N8N_EDITOR_BASE_URL=https://${N8N_SERVER_DOMAIN:?Set private server name}/
+      - WEBHOOK_URL=https://${N8N_SERVER_DOMAIN:?Set private server name}/
+      - N8N_PROXY_HOPS=1
+      - N8N_SECURE_COOKIE=true
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=true
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - N8N_PERSONALIZATION_ENABLED=false
+      - N8N_METRICS=true
+      - N8N_LOG_LEVEL=info
+      - N8N_LOG_OUTPUT=console
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=168
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=1000
+      - EXECUTIONS_DATA_SAVE_ON_SUCCESS=none
     ports:
-      - 5678:5678
+      - "${N8N_BIND_ADDR:?Set private application host address}:5678:5678"
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
@@ -55,23 +91,78 @@ services:
         source: n8n
         target: /home/node/.n8n
         volume:
-          nocopy: true   
+          nocopy: true
+    secrets:
+      - source: n8n_db_password
+        target: n8n_db_password
+        uid: "1000"
+        gid: "1000"
+        mode: 0400
+      - source: n8n_encryption_key
+        target: n8n_encryption_key
+        uid: "1000"
+        gid: "1000"
+        mode: 0400
+      - n8n_db_ca
+      - n8n_tls_cert
+      - n8n_tls_key
+      - n8n_backend_ca
     networks:
-      - internalapps  
+      internalapps:
+        ipv4_address: ${N8N_LISTEN_ADDRESS:?Set application network address}
+        gw_priority: 1
+      n8n-runners:
+        ipv4_address: ${N8N_RUNNERS_BROKER_LISTEN_ADDRESS:?Set isolated broker address}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const https=require('https'),fs=require('fs');
+          const req=https.get({hostname:process.env.N8N_LISTEN_ADDRESS,port:5678,path:'/healthz/readiness',
+          servername:process.env.N8N_HOST,ca:fs.readFileSync('/run/secrets/n8n_backend_ca'),
+          rejectUnauthorized:true,timeout:3000},res=>{res.resume();process.exit(res.statusCode===200?0:1)});
+          req.on('timeout',()=>{req.destroy();process.exit(1)});req.on('error',()=>process.exit(1));
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   n8n-runner:
-    image: n8nio/runners:latest
-    container_name: $N8N_RUNNER_SERVICE_NAME
+    image: n8nio/runners:3.7.6-distroless
+    container_name: ${N8N_RUNNER_SERVICE_NAME:?Set runner name}
+    user: "65532:65532"
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
     environment:
-      - N8N_RUNNERS_AUTH_TOKEN=$N8N_RUNNERS_AUTH_TOKEN
-      - N8N_RUNNERS_TASK_BROKER_URI=$N8N_RUNNERS_TASK_BROKER_URI
+      - TZ=${TZ:-America/Bogota}
+      - N8N_RUNNERS_AUTH_TOKEN=${N8N_RUNNERS_AUTH_TOKEN:?Set dedicated runner token}
+      - N8N_RUNNERS_TASK_BROKER_URI=${N8N_RUNNERS_TASK_BROKER_URI:?Set isolated task broker URI}
     depends_on:
-      - n8n
+      n8n:
+        condition: service_healthy
     networks:
-      - internalapps  
+      - n8n-runners
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   hbbs:
+    profiles: ["rustdesk"]
     container_name: hbbs
     image: rustdesk/rustdesk-server:latest
     environment:
@@ -86,6 +177,7 @@ services:
     restart: unless-stopped
 
   hbbr:
+    profiles: ["rustdesk"]
     container_name: hbbr
     image: rustdesk/rustdesk-server:latest
     command: hbbr
@@ -95,6 +187,7 @@ services:
     restart: unless-stopped
 
   syncthing:
+    profiles: ["syncthing"]
     image: lscr.io/linuxserver/syncthing:latest
     container_name: $SYNCTHING_SERVICE_NAME
     hostname: $SYNCTHING_SERVICE_NAME
@@ -140,6 +233,7 @@ services:
       start_period: 60s
 
   shlink-daemon:
+    profiles: ["shlink"]
     image: shlinkio/shlink:stable
     container_name: $SHLINK_DAEMON_SERVICE_NAME
     environment:
@@ -171,6 +265,7 @@ services:
     restart: unless-stopped
     
   shlink:
+    profiles: ["shlink"]
     image: shlinkio/shlink-web-client
     container_name: $SHLINK_SERVICE_NAME
     depends_on:
@@ -205,6 +300,7 @@ services:
     restart: unless-stopped
 
   littlelink:
+    profiles: ["littlelink"]
     image: timothystewart6/littlelink-server:latest
     container_name: $LITTLELINK_SERVICE_NAME
     environment:
@@ -265,6 +361,7 @@ services:
     restart: unless-stopped
 
   privatebin:
+    profiles: ["privatebin"]
     image: privatebin/nginx-fpm-alpine:latest
     container_name: $PRIVATEBIN_SERVICE_NAME
     environment:
@@ -296,6 +393,7 @@ services:
     restart: unless-stopped
   
   thelounge:
+    profiles: ["thelounge"]
     image: lscr.io/linuxserver/thelounge:latest
     container_name: $LOUNGE_SERVICE_NAME
     environment:
@@ -324,6 +422,15 @@ networks:
         - subnet: $INTERNALAPPS_SUBNET
           gateway: $INTERNALAPPS_GW
 
+  n8n-runners:
+    name: ${N8N_RUNNER_NETWORK_NAME:?Set isolated network name}
+    internal: true
+    ipam:
+      driver: default
+      config:
+        - subnet: ${N8N_RUNNER_SUBNET:?Set isolated runner subnet}
+          gateway: ${N8N_RUNNER_GW:?Set isolated runner gateway}
+
 volumes:
   shlink:
     driver_opts:
@@ -350,7 +457,22 @@ volumes:
       device: "$NAS_PATH/syncthing/"
 
   n8n:
+    driver: local
     driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/n8n/"
+      type: none
+      o: bind
+      device: ${N8N_DATA_DIR:?Set protected local n8n state directory}
+
+secrets:
+  n8n_db_password:
+    environment: N8N_PGBD_PASSWORD
+  n8n_encryption_key:
+    environment: N8N_ENCRYPTION_KEY
+  n8n_db_ca:
+    file: ${N8N_DB_CA_FILE:?Set PostgreSQL CA path}
+  n8n_tls_cert:
+    file: ${N8N_TLS_CERT_FILE:?Set signed backend certificate}
+  n8n_tls_key:
+    file: ${N8N_TLS_KEY_FILE:?Set protected backend private key}
+  n8n_backend_ca:
+    file: ${N8N_BACKEND_CA_FILE:?Set backend CA path}
