@@ -7,7 +7,15 @@ services:
       - PUID=$PUID
       - PGID=$PGID
       - TZ=$TZ
-      - BETTER_AUTH_SECRET=$BETTER_AUTH_SECRET
+      - BETTER_AUTH_SECRET=$PAPERCLIP_BETTER_AUTH_SECRET
+      - PAPERCLIP_SECRETS_MASTER_KEY_FILE=/run/secrets/paperclip_master_key
+      - PAPERCLIP_SECRETS_STRICT_MODE=true
+      - PAPERCLIP_TELEMETRY_DISABLED=1
+      - PAPERCLIP_RUNNER_API_TOOLS_ENABLED=false
+      - PAPERCLIP_WORKSPACE_COMPACTION_ENABLED=false
+      - PAPERCLIP_ALLOWED_HOSTNAMES=$PAPERCLIP_SERVER_DOMAIN
+      - HOST=0.0.0.0
+      - NODE_EXTRA_CA_CERTS=/etc/ia-db/ca.crt
       - PAPERCLIP_HOME=$PAPERCLIP_HOME
       - PAPERCLIP_DEPLOYMENT_MODE=$PAPERCLIP_DEPLOYMENT_MODE
       - PAPERCLIP_DEPLOYMENT_EXPOSURE=$PAPERCLIP_DEPLOYMENT_EXPOSURE
@@ -17,6 +25,8 @@ services:
       - PAPERCLIP_AUTH_PUBLIC_BASE_URL=$PAPERCLIP_PUBLIC_URL
       - DATABASE_URL=$PAPERCLIP_DATABASE_URL
     volumes:
+      - ${IA_DB_CA_FILE:?Set public CA}:/etc/ia-db/ca.crt:ro
+      - ${PAPERCLIP_MASTER_KEY_FILE:?Set protected encryption key}:/run/secrets/paperclip_master_key:ro
       - /etc/localtime:/etc/localtime:ro
       - type: volume
         source: paperclip
@@ -25,20 +35,33 @@ services:
           nocopy: true   
     networks:
       - ia_apps  
-    ports:
-      - 3100:3100
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # Private management is published through the verified TLS proxy.
     restart: unless-stopped
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:cuda
+    # The current IA host has no supported GPU; use the official CPU image.
+    image: ghcr.io/open-webui/open-webui:main
     container_name: $OPENWEBUI_SERVICE_NAME
     environment:
       - PUID=$PUID
       - PGID=$PGID
       - TZ=$TZ
+      - DATABASE_URL=$OPENWEBUI_DATABASE_URL
+      - WEBUI_SECRET_KEY=$OPENWEBUI_SECRET_KEY
+      - WEBUI_URL=$OPENWEBUI_PUBLIC_URL
+      - WEBUI_AUTH=true
+      - ENABLE_SIGNUP=$OPENWEBUI_ENABLE_SIGNUP
+      - WEBUI_SESSION_COOKIE_SECURE=true
+      - WEBUI_AUTH_COOKIE_SECURE=true
+      - ENABLE_VALVE_ENCRYPTION=true
+      - FORWARDED_ALLOW_IPS=$IA_PROXY_IPV4
+      - OFFLINE_MODE=true
+      - ENABLE_RUNTIMES=false
+      - ENABLE_OPENAI_API=false
+      - ENABLE_OLLAMA_API=false
+      - ENABLE_WEB_SEARCH=false
     volumes:
+      - ${IA_DB_CA_FILE:?Set public CA}:/etc/ia-db/ca.crt:ro
       - /etc/localtime:/etc/localtime:ro
       - type: volume
         source: open-webui
@@ -47,10 +70,7 @@ services:
           nocopy: true   
     networks:
       - ia_apps
-    ports:
-      - "3000:8080"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # Private management is published through the verified TLS proxy.
     restart:  unless-stopped
 
   litellm:
@@ -62,14 +82,16 @@ services:
       - LITELLM_MASTER_KEY=$LITELLM_MASTER_KEY
       - LITELLM_SALT_KEY=$LITELLM_SALT_KEY
       - STORE_MODEL_IN_DB=$LITELLM_STORE_MODEL_IN_DB
-      - OPENCODE_API_KEY=$OPENCODE_API_KEY
+      # No upstream API credential is populated until explicitly configured.
+      - OPENCODE_API_KEY=${OPENCODE_API_KEY:-}
+      - LITELLM_TELEMETRY_DISABLED=true
     volumes:
       - /etc/localtime:/etc/localtime:ro
-      - /mnt/docker/ymls/litellm.yaml:/app/config.yaml:ro
+      - ${LITELLM_CONFIG_FILE:?Set reviewed local configuration}:/app/config.yaml:ro
+      - ${IA_DB_CA_FILE:?Set public CA}:/etc/ia-db/ca.crt:ro
     networks:
       - ia_apps
-    ports:
-      - "4000:4000"
+    # Private management is published through the verified TLS proxy.
     command:
       - "--config=/app/config.yaml"
       - "--port=4000"
@@ -83,9 +105,43 @@ services:
       start_period: 40s
     restart: unless-stopped
 
+
+
+  ia-proxy:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    container_name: $IA_PROXY_SERVICE_NAME
+    user: "101:101"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=$TZ
+    depends_on:
+      - paperclip
+      - open-webui
+      - litellm
+    volumes:
+      - ${IA_PROXY_CONFIG_FILE:?Set reviewed proxy configuration}:/etc/nginx/conf.d/default.conf:ro
+      - ${PAPERCLIP_TLS_DIR:?Set signed TLS directory}:/etc/ia-tls/paperclip:ro
+      - ${OPENWEBUI_TLS_DIR:?Set signed TLS directory}:/etc/ia-tls/openwebui:ro
+      - ${LITELLM_TLS_DIR:?Set signed TLS directory}:/etc/ia-tls/litellm:ro
+    tmpfs:
+      - /tmp:uid=101,gid=101,mode=0700
+    networks:
+      ia_apps:
+        ipv4_address: $IA_PROXY_IPV4
+    ports:
+      - "${IA_BIND_ADDR:?Set infrastructure IP}:3100:3100"
+      - "${IA_BIND_ADDR:?Set infrastructure IP}:3000:3000"
+      - "${IA_BIND_ADDR:?Set infrastructure IP}:4000:4000"
+    restart: unless-stopped
+
 networks:
   ia_apps:
-    name: ia_apps
+    # Keep the stopped legacy network intact; the new isolated network is configured in Infisical.
+    name: $IA_APPS_NETWORK_NAME
     ipam:
       driver: default
       config:
@@ -94,14 +150,10 @@ networks:
 
 volumes:
   paperclip:
-    driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/paperclip/"
+    name: $PAPERCLIP_DATA_VOLUME_NAME
+    driver: local
 
   open-webui:
-    driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/open-webui/"
+    name: $OPENWEBUI_DATA_VOLUME_NAME
+    driver: local
 
