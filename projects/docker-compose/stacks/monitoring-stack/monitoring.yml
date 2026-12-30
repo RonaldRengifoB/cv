@@ -253,16 +253,29 @@ services:
 #    restart: unless-stopped
   
   uptimekuma:
-    # Enable only after its dependencies and network access are verified.
-    profiles: [uptime]
-    image: louislam/uptime-kuma:2
+    image: louislam/uptime-kuma:2-rootless@sha256:26b0f4875aba3fb320be37e797bf1f510c79354bf14e722d15146cb7fdf4de50
     container_name: $UPTIMEKUMA_SERVICE_NAME
     environment:
-    - PUID=$PUID
-    - PGID=$PGID
     - TZ=${TZ:-America/Bogota}
+    - UPTIME_KUMA_DB_TYPE=mariadb
+    - UPTIME_KUMA_DB_HOSTNAME=${UPTIMEKUMA_DB_HOST:?Set the MariaDB host}
+    - UPTIME_KUMA_DB_PORT=${UPTIMEKUMA_DB_PORT:-3306}
+    - UPTIME_KUMA_DB_NAME=${UPTIMEKUMA_DB_NAME:?Set the dedicated database}
+    - UPTIME_KUMA_DB_USERNAME=${UPTIMEKUMA_DB_USER:?Set the dedicated database user}
+    - UPTIME_KUMA_DB_PASSWORD_FILE=/run/secrets/uptimekuma_db_password
+    - UPTIME_KUMA_DB_SSL=true
+    - UPTIME_KUMA_DB_CA_FILE=/etc/monitoring/db-ca.crt
+    - NODE_EXTRA_CA_CERTS=/etc/monitoring/db-ca.crt
+    - UPTIME_KUMA_SSL_CERT=/etc/monitoring/tls/server.crt
+    - UPTIME_KUMA_SSL_KEY=/etc/monitoring/tls/server.key
+    - UPTIME_KUMA_LOG_FORMAT=json
+    secrets:
+      - source: uptimekuma_db_password
+        uid: "1000"
+        gid: "1000"
+        mode: 0400
     ports:
-    - "127.0.0.1:3001:3001" # pending secured HTTPS route
+    - "${MONITORING_BIND_IP:?Set infrastructure bind address}:3001:3001" # source-restricted HTTPS backend
 #Container access controlled by traefik file 
 #    labels:
 #    - traefik.enable=true 
@@ -277,6 +290,8 @@ services:
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
+      - "${UPTIMEKUMA_TLS_DIR:?Set local TLS directory}:/etc/monitoring/tls:ro"
+      - "${UPTIMEKUMA_DB_CA_FILE:?Set local database CA certificate}:/etc/monitoring/db-ca.crt:ro"
       - type: volume
         source: uptime-kuma
         target: /app/data
@@ -284,6 +299,16 @@ services:
           nocopy: true  
     networks:
     - monitoring  
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('https').get('https://localhost:3001/',r=>{r.resume();process.exit(r.statusCode<500?0:1)}).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 180s
     restart: unless-stopped
     logging: *monitoring-logging
 
@@ -503,13 +528,13 @@ volumes:
 #      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
 #      device: "$NAS_PATH/influxdb/config"
 
+  # Application state only; monitoring history and configuration use MariaDB.
   uptime-kuma:
-    driver_opts:
-      type: "nfs4"
-      o: "addr=$NAS_ADDR,$NAS_MOUNT_PARAMS"
-      device: "$NAS_PATH/uptime-kuma"
+    driver: local
 
 secrets:
+  uptimekuma_db_password:
+    environment: UPTIMEKUMA_DB_PASSWORD
   grafana_db_password:
     environment: GRAFANA_DB_PASSWORD
   grafana_admin_password:
