@@ -167,26 +167,35 @@ services:
     - monitoring  
 
   snmp_exporter:
-    # Enable only after its dependencies and network access are verified.
-    profiles: [snmp]
-    image: prom/snmp-exporter
+    # SNMPv3 polling uses a protected host file and an isolated egress policy.
+    image: prom/snmp-exporter:latest
     container_name: $SNMP_EXPORTER_SERVICE_NAME
     restart: unless-stopped
     logging: *monitoring-logging
+    user: "65534:65534"
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
     environment:
     - TZ=${TZ:-America/Bogota}
-    configs:
-      - source: snmp-exporter
-        target: /etc/snmp_exporter/snmp_exporter-config.yml
     volumes:
+      - type: bind
+        source: ${SNMP_EXPORTER_CONFIG_FILE:?Set the protected SNMP configuration}
+        target: /etc/snmp_exporter/snmp_exporter-config.yml
+        read_only: true
+        bind:
+          create_host_path: false
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
     command:
     - '--config.file=/etc/snmp_exporter/snmp_exporter-config.yml'
     networks:
-    - monitoring
-    ports:
-    - "127.0.0.1:9116:9116" # central scrapes via monitoring network
+      monitoring:
+        ipv4_address: ${SNMP_EXPORTER_IP:?Set the reserved exporter address}
+        aliases:
+        - snmp-exporter
 
   cadvisor:
     # Enable only after its dependencies and network access are verified.
@@ -456,8 +465,6 @@ networks:
           gateway: ${LOKI_NETWORK_GATEWAY:?Set the logging network gateway}
 
 configs:
-  snmp-exporter:
-    file: "${SNMP_EXPORTER_CONFIG_FILE:-./snmp-config.local.yml}"
   prometheus:
     file: "${PROMETHEUS_CONFIG_DIR:?Set protected config directory}/prometheus.yml"
   prometheus-web:
