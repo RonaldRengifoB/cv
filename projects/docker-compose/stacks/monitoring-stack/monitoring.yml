@@ -43,6 +43,10 @@ services:
     - GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/grafana_admin_password
     - GF_SECURITY_SECRET_KEY__FILE=/run/secrets/grafana_secret_key
     - GF_SECURITY_COOKIE_SECURE=true
+    # Optional authenticated embedding: enable CSP with a deployment-specific frame-ancestors allowlist before enabling embedding.
+    - GF_SECURITY_ALLOW_EMBEDDING=${GRAFANA_SECURITY_ALLOW_EMBEDDING:-false}
+    - GF_SECURITY_CONTENT_SECURITY_POLICY=${GRAFANA_SECURITY_CONTENT_SECURITY_POLICY:-false}
+    - GF_SECURITY_CONTENT_SECURITY_POLICY_TEMPLATE=${GRAFANA_SECURITY_CONTENT_SECURITY_POLICY_TEMPLATE:-}
     - GF_AUTH_ANONYMOUS_ENABLED=false
     - GF_USERS_ALLOW_SIGN_UP=false
     - GF_SMTP_ENABLED=true
