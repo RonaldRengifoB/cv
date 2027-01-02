@@ -154,11 +154,14 @@ services:
       - ${PAPERCLIP_TLS_DIR:?Set signed TLS directory}:/etc/ia-tls/paperclip:ro
       - ${OPENWEBUI_TLS_DIR:?Set signed TLS directory}:/etc/ia-tls/openwebui:ro
       - ${LITELLM_TLS_DIR:?Set signed TLS directory}:/etc/ia-tls/litellm:ro
+      - ${HERMES_LINK_TLS_DIR:?Set signed internal Hermes link directory}:/etc/ia-tls/hermes-link:ro
     tmpfs:
       - /tmp:uid=101,gid=101,mode=0700
     networks:
       ia_apps:
         ipv4_address: $IA_PROXY_IPV4
+        aliases:
+          - hermes-gateway
     ports:
       - "${IA_BIND_ADDR:?Set infrastructure IP}:3100:3100"
       - "${IA_BIND_ADDR:?Set infrastructure IP}:3000:3000"
