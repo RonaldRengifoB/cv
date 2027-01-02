@@ -94,6 +94,9 @@ services:
       - ${IA_DB_CA_FILE:?Set public CA}:/etc/ia-db/ca.crt:ro
     networks:
       - ia_apps
+    # Resolve only this upstream through the private SNI-gated TLS relay.
+    extra_hosts:
+      - "opencode.ai=${LITELLM_GO_EGRESS_IP:?Set reviewed private relay address}"
     # Private management is published through the verified TLS proxy.
     command:
       - "--config=/app/config.yaml"
@@ -109,6 +112,23 @@ services:
     restart: unless-stopped
 
 
+
+  litellm-go-egress:
+    # Host-side, TLS-transparent relay bound to the private Docker gateway only.
+    image: nginxinc/nginx-unprivileged@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    container_name: litellm-go-egress
+    network_mode: host
+    user: "101:101"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    volumes:
+      - ${LITELLM_GO_EGRESS_CONFIG_FILE:?Set reviewed relay config}:/etc/nginx/nginx.conf:ro
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    restart: unless-stopped
 
   paperclip-db:
     # Private same-VM session bridge; upstream TLS verifies the existing PostgreSQL certificate.
